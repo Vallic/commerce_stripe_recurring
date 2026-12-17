@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace Drupal\commerce_stripe_recurring;
 
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\commerce_order\Adjustment;
 use Drupal\commerce_order\Entity\Order;
 use Drupal\commerce_order\Entity\OrderInterface;
 use Drupal\commerce_order\Entity\OrderItem;
+use Drupal\commerce_price\Calculator;
 use Drupal\commerce_price\MinorUnitsConverterInterface;
+use Drupal\commerce_price\Rounder;
+use Drupal\commerce_price\RounderInterface;
 use Drupal\commerce_stripe_recurring\Plugin\Commerce\PaymentGateway\StripeSubscription;
 use Psr\Log\LoggerInterface;
 use Stripe\Invoice;
@@ -77,12 +81,21 @@ final readonly class RenewalOrders {
     'refresh_state',
   ];
 
+  /**
+   * Rounds the VAT a renewal line includes, as Commerce rounds tax.
+   */
+  private RounderInterface $rounder;
+
   public function __construct(
     private EntityTypeManagerInterface $entityTypeManager,
     private MinorUnitsConverterInterface $minorUnits,
     private LoggerInterface $logger,
     private Conventions $conventions,
-  ) {}
+    // Optional for code that built this class before 1.0.3.
+    ?RounderInterface $rounder = NULL,
+  ) {
+    $this->rounder = $rounder ?? new Rounder($this->entityTypeManager);
+  }
 
   /**
    * The order recording one renewal, created if it does not exist yet.
@@ -161,6 +174,11 @@ final readonly class RenewalOrders {
       $order->addItem($item);
     }
 
+    // Again: Commerce clears the refresh state once an order is saved, and
+    // refreshes a draft whose state is empty. Without this the second save
+    // re-prices the lines, and a site that charges VAT through Commerce
+    // gets VAT added to amounts that already include it.
+    $order->setRefreshState(OrderInterface::REFRESH_SKIP);
     $order->save();
 
     // Placed straight away. This order is not a cart anybody is filling and
@@ -239,6 +257,70 @@ final readonly class RenewalOrders {
   }
 
   /**
+   * Says which part of each line is VAT, at the subscription order's rate.
+   *
+   * What Stripe collects is gross: the gateway sends the adjusted price, with
+   * the tax Commerce worked out in it. A line recording that amount is
+   * therefore taxed, and an accounting system reading the order needs to
+   * know at what rate and how much, the same as on the subscription order.
+   * So each line carries an included tax adjustment: the rate, label and
+   * source of the subscription order's own tax, and the share of the line's
+   * amount that is tax at that rate. Included, it changes no total.
+   *
+   * A subscription taxed at one rate is the case this can answer. One with
+   * no tax (reverse charged, or a site without commerce_tax) renews without
+   * any; one whose lines are taxed at different rates cannot say which rate
+   * a line of Stripe's has, and gets none rather than a guess, logged.
+   *
+   * @param array<int, \Drupal\commerce_order\Entity\OrderItemInterface> $items
+   *   The renewal's lines, unsaved.
+   * @param \Drupal\commerce_order\Entity\OrderInterface $subscription
+   *   The subscription order whose tax the lines take.
+   * @param \Stripe\Invoice $invoice
+   *   The paid invoice the lines record.
+   */
+  private function includeTax(array $items, OrderInterface $subscription, Invoice $invoice): void {
+    $rates = [];
+    foreach ($subscription->getItems() as $item) {
+      foreach ($item->getAdjustments(['tax']) as $adjustment) {
+        $percentage = $adjustment->getPercentage();
+        if ($percentage !== NULL) {
+          $rates[$adjustment->getSourceId() . '|' . $percentage] = $adjustment;
+        }
+      }
+    }
+
+    if ($rates === []) {
+      return;
+    }
+
+    if (count($rates) > 1) {
+      $this->logger->warning('The renewal for Stripe invoice @invoice carries no VAT: order @order is taxed at several rates, and a line of the invoice cannot say which is its own.', [
+        '@invoice' => $this->referenceFor($invoice),
+        '@order' => $subscription->id(),
+      ]);
+
+      return;
+    }
+
+    $tax = reset($rates);
+    $percentage = (string) $tax->getPercentage();
+    $divisor = Calculator::add('1', $percentage);
+
+    foreach ($items as $item) {
+      $total = $item->getUnitPrice()->multiply((string) $item->getQuantity());
+      $item->addAdjustment(new Adjustment([
+        'type' => 'tax',
+        'label' => $tax->getLabel(),
+        'amount' => $this->rounder->round($total->multiply($percentage)->divide($divisor)),
+        'percentage' => $percentage,
+        'source_id' => $tax->getSourceId(),
+        'included' => TRUE,
+      ]));
+    }
+  }
+
+  /**
    * The renewal's lines, taken from the invoice.
    *
    * From what Stripe charged rather than from what the subscription order
@@ -284,6 +366,8 @@ final readonly class RenewalOrders {
     }
 
     if ($items !== []) {
+      $this->includeTax($items, $subscription, $invoice);
+
       return $items;
     }
 

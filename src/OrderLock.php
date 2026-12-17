@@ -17,13 +17,26 @@ use Drupal\Core\Lock\LockBackendInterface;
  * and a plan change made by the site serialize on the same order. The order
  * is reloaded under the lock: a copy loaded before waiting is stale, and
  * saving it would erase what the holder before wrote.
+ *
+ * Re-entrant: a run inside another run on the same order, in the same
+ * request, holds the lock it is already in, and only the outermost run
+ * releases it. Both of core's lock backends let a holder take its lock
+ * again, so a nested run used to release the lock when it ended, while the
+ * run around it was still working.
  */
-final readonly class OrderLock {
+final class OrderLock {
+
+  /**
+   * How many runs this request is inside, by lock name.
+   *
+   * @var array<string, int>
+   */
+  private array $depth = [];
 
   public function __construct(
-    private LockBackendInterface $lock,
-    private EntityTypeManagerInterface $entityTypeManager,
-    private Conventions $conventions,
+    private readonly LockBackendInterface $lock,
+    private readonly EntityTypeManagerInterface $entityTypeManager,
+    private readonly Conventions $conventions,
   ) {}
 
   /**
@@ -55,9 +68,13 @@ final readonly class OrderLock {
       return $callback($order);
     }
     $name = $this->nameOf($order);
-    if (!$this->lock->acquire($name, 30.0) && (!$this->lock->wait($name, (int) ceil($wait)) || !$this->lock->acquire($name, 30.0))) {
+    $outermost = ($this->depth[$name] ?? 0) === 0;
+    // wait() answers TRUE while the lock is still held, and FALSE once it
+    // may be free, when it is taken again.
+    if ($outermost && !$this->lock->acquire($name, 30.0) && ($this->lock->wait($name, (int) ceil($wait)) || !$this->lock->acquire($name, 30.0))) {
       throw new PaymentGatewayException('The order is being changed elsewhere. Try again in a moment.');
     }
+    $this->depth[$name] = ($this->depth[$name] ?? 0) + 1;
     try {
       $storage = $this->entityTypeManager->getStorage('commerce_order');
       $storage->resetCache([$id]);
@@ -65,7 +82,11 @@ final readonly class OrderLock {
       return $callback($fresh instanceof OrderInterface ? $fresh : $order);
     }
     finally {
-      $this->lock->release($name);
+      $this->depth[$name]--;
+      if ($this->depth[$name] === 0) {
+        unset($this->depth[$name]);
+        $this->lock->release($name);
+      }
     }
   }
 
