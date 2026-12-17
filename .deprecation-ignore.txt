@@ -1,0 +1,35 @@
+# Deprecations that Drupal core reports for this module's dependencies, not
+# for this module. The drupal.org phpunit job runs run-tests.sh, which fails
+# a test class on any deprecation not ignored here or in core's own list
+# (the job appends core's). Every kernel test installs Address and Commerce,
+# so each of these appears in all of them.
+#
+# Each pattern names the projects it covers and leaves this module's own
+# names out. Drop a line once those projects release the fix.
+
+# Address, Commerce: procedural hooks without the attributes core 11.2 and
+# 11.3 ask for.
+%^(address|commerce|commerce_price)_(module_implements_alter|requirements) without a #\[Legacy(ModuleImplementsAlter|RequirementsHook)\] attribute is deprecated%
+
+# Address, Commerce, Profile, State Machine: plugins still declared by
+# annotation.
+%^Using @\w+ annotation for plugin with ID (address\w*|administrative_area|country|subdivision|AddressFormat|Country|commerce_(?!stripe_recurring)\w+|profile\w*|state\w*|State) is deprecated%
+
+# Commerce: constraint validators and actions without the signatures the
+# next major versions require.
+%^Method "Symfony\\Component\\Validator\\ConstraintValidatorInterface::validate\(\)" might add "void" as a native return type declaration in the future\. Do the same in implementation "Drupal\\commerce_(?!stripe_recurring)\w+\\%
+%^The "Drupal\\commerce_(?!stripe_recurring)\w+\\Plugin\\Action\\\w+::execute\(\)" method will require a new "object\|null \$object" argument%
+
+# Commerce, Entity Reference Revisions, Profile, State Machine: the original
+# property instead of getOriginal(). This module never reads it.
+%^(Getting|Checking for) the original property is deprecated in drupal:11\.2\.0%
+
+# Commerce: views shipped before core 11.2, and the order number's
+# transaction, committed by going out of scope. This module opens none.
+%^The update to add a default table CSS class for view "commerce_(?!stripe_recurring)\w+" is deprecated%
+%^Database commit by letting a Transaction object go out of scope is deprecated in drupal:11\.5\.0%
+
+# Address, Entity Reference Revisions: hooks in .inc files, and the views
+# data helper Address calls. This module has no views integration.
+%^Autoloading hooks in the file \([\w/]*/(address|entity_reference_revisions)/[\w.]+\) is deprecated%
+%^views_field_default_views_data\(\) is deprecated in drupal:11\.2\.0%

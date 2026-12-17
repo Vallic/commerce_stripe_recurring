@@ -85,11 +85,13 @@ final class OrderLockTest extends UnitTestCase {
       // Expected.
     }
 
-    $this->assertSame(1, $released);
+    // Read now and asserted with the second count: once asserted to be 1,
+    // $released stays 1 for PHPStan, which cannot see the lock change it.
+    $releasedAfterTheFailure = $released;
 
     // And the next run takes it afresh.
     $locks->run($order, static fn (): bool => TRUE);
-    $this->assertSame(2, $released);
+    $this->assertSame([1, 2], [$releasedAfterTheFailure, $released]);
   }
 
   /**
