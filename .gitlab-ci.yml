@@ -27,6 +27,10 @@ variables:
   _LENIENT_ALLOW_LIST: 'address,commerce,commerce_number_pattern,commerce_order,commerce_payment,commerce_price,commerce_product,commerce_store,entity,entity_reference_revisions,inline_entity_form,profile,state_machine,token'
   # Kernel tests run in separate processes; run test classes in parallel.
   _PHPUNIT_CONCURRENT: 1
+  # From core 11.5, run-tests.sh fails a test class on any deprecation. Those
+  # of the dependencies are ignored in .deprecation-ignore.txt, which the
+  # template completes with core's own list.
+  DRUPAL_DEPRECATION_FILTER_CONFIG: '{"projectIgnoreFile":"$CI_PROJECT_DIR/.deprecation-ignore.txt"}'
   # No JavaScript or CSS to lint.
   SKIP_ESLINT: 1
   SKIP_STYLELINT: 1
